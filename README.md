@@ -72,6 +72,16 @@ This software is provided "as is," without warranty of any kind, express or impl
   - Native power management via kernel interfaces (no external dependencies)
   - Install script, [AUR package](https://aur.archlinux.org/packages/framework-control), and [nixpkgs](https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/fr/framework-control) / NixOS module
 
+### Windows power controls with PawnIO
+
+Use a RyzenAdj build that supports PawnIO, such as [the proposed Windows backend](https://github.com/FlyGoat/RyzenAdj/pull/424). Installing PawnIO alone cannot switch a WinRing0 build to PawnIO. The Install button fetches the latest published RyzenAdj release, which may still use WinRing0.
+
+1. Install the signed edition of [PawnIO](https://pawnio.eu/).
+2. Place the compatible `ryzenadj.exe` and its matching signed `RyzenSMU.bin` together in the service's `ryzenadj` directory. Keep antivirus protection enabled.
+3. Open **Power**. Framework Control checks for the module, driver registration and library, then runs the helper to read CPU limits. The panel shows **PawnIO** on success or suggests a repair. Missing dependencies are checked again automatically.
+
+Removing RyzenAdj leaves the system-wide PawnIO driver installed.
+
 ## Upcoming Goals
 
 - **LED Matrix Support** (Framework 16 input module):

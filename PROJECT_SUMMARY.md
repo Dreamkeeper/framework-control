@@ -21,7 +21,7 @@ Local service (Windows + Linux) + Svelte web UI to monitor telemetry and control
 - Routes: `service/src/routes.rs` (@routes.rs)
   - Endpoints (under `/api`):
     - `GET /health`: health + version + `cli_present`
-  - `GET /power`: battery telemetry (SoC, capacity, voltages/currents, charger wattage) plus charge-limit info and `power_control` object with platform `capabilities` and `current_state`
+  - `GET /power`: battery telemetry (SoC, capacity, voltages/currents, charger wattage) plus charge-limit info and `power_control` object with platform `capabilities` and `current_state`. Windows also reports `ryzenadj_status` for the Power panel. The resolver retries missing dependencies and failed probes every five seconds.
     - `GET /thermal`: parsed thermal report (temps map + fan RPMs)
     - `GET /thermal/history`: recent telemetry samples collected by the service (30-minute window)
     - `GET /battery/history`: charge % and signed pack watts (up to 7 days; optional `since`)
@@ -122,7 +122,7 @@ Local service (Windows + Linux) + Svelte web UI to monitor telemetry and control
 
 - `framework-system`: houses `framework_tool` and `framework_lib`
 - `inputmodule-rs`: firmware and tooling for Framework 16 input modules (e.g., `qtpy/src/main.rs` @main.rs for USB CDC commands + LED control)
-- `RyzenAdj`: third-party CLI to adjust AMD Ryzen power/thermal parameters; downloaded from GitHub releases when missing (Windows only).
+- `RyzenAdj`: third-party CLI to adjust AMD Ryzen power/thermal parameters; downloaded from GitHub releases on request (Windows only). PawnIO builds require the signed RyzenSMU module and a separate PawnIO installation. The service never installs or removes the driver.
 
 ### Roadmap (per README)
 

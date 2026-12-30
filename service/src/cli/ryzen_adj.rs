@@ -1,28 +1,50 @@
 use crate::cli::ryzen_adj_parser::{self, RyzenAdjInfo};
-use crate::types::{PowerCapabilities, PowerProfile, PowerState};
+use crate::types::{PowerCapabilities, PowerProfile, PowerState, RyzenAdjStatus};
 use crate::utils::global_cache;
 use crate::utils::{download as dl, github as gh};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use tokio::process::Command;
 use tracing::info;
 use which::which;
+
+pub type RyzenAdjState = Arc<tokio::sync::RwLock<Result<RyzenAdj, RyzenAdjStatus>>>;
 
 /// Thin wrapper around the `ryzenadj` CLI.
 /// Resolves the binary path once and provides async helpers to run commands.
 #[derive(Clone)]
 pub struct RyzenAdj {
     pub(crate) path: String,
+    pub status: RyzenAdjStatus,
+    suspect: Arc<AtomicBool>,
 }
 
 impl RyzenAdj {
-    pub async fn new() -> Result<Self, String> {
-        let path = resolve_ryzenadj().await?;
-        info!("ryzenadj resolved at: {}", path);
-        let cli = Self { path };
-        if let Err(e) = cli.info_with_error_cache(false).await {
-            return Err(format!("ryzenadj not runnable: {}", e));
+    pub async fn new() -> Result<Self, RyzenAdjStatus> {
+        let path = resolve_ryzenadj().await.map_err(|_| RyzenAdjStatus::Missing)?;
+        let status = super::ryzen_adj_deps::inspect(std::path::Path::new(&path));
+        if !matches!(status, RyzenAdjStatus::Ready | RyzenAdjStatus::PawnioReady) {
+            return Err(status);
         }
+        let cli = Self {
+            path,
+            status,
+            suspect: Arc::default(),
+        };
+        // A replaced executable must prove it can read the CPU, even during the old cache TTL.
+        global_cache::invalidate("ryzenadj.info").await;
+        cli.info_with_error_cache(false).await.map_err(|e| {
+            tracing::debug!("ryzenadj probe failed: {e}");
+            RyzenAdjStatus::ProbeFailed
+        })?;
         Ok(cli)
+    }
+
+    pub fn needs_probe(&self) -> bool {
+        self.suspect.load(Ordering::Relaxed)
     }
 
     /// Set TDP by applying stapm/fast/slow limits equally (expects watts)
@@ -53,7 +75,12 @@ impl RyzenAdj {
         const INFO_TTL: Duration = Duration::from_secs(15);
         global_cache::cache_get_or_update("ryzenadj.info", INFO_TTL, cache_errors, || async {
             let raw = self.run(&["--info"]).await?;
-            Ok(ryzen_adj_parser::parse_info(&raw))
+            let info = ryzen_adj_parser::parse_info(&raw);
+            if self.status == RyzenAdjStatus::PawnioReady && !has_limits(&info) {
+                self.suspect.store(true, Ordering::Relaxed);
+                return Err("PawnIO returned no power limits".to_string());
+            }
+            Ok(info)
         })
         .await
     }
@@ -106,6 +133,14 @@ impl RyzenAdj {
     }
 
     async fn run(&self, args: &[&str]) -> Result<String, String> {
+        let result = self.execute(args).await;
+        if result.is_err() {
+            self.suspect.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn execute(&self, args: &[&str]) -> Result<String, String> {
         use tokio::time::{timeout, Duration};
         let args: Vec<&str> = {
             let mut v: Vec<&str> = args.to_vec();
@@ -117,6 +152,8 @@ impl RyzenAdj {
         };
         let child = Command::new(&self.path)
             .args(&args)
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .kill_on_drop(true)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -134,6 +171,28 @@ impl RyzenAdj {
                 String::from_utf8_lossy(&output.stderr)
             ))
         }
+    }
+}
+
+fn has_limits(info: &RyzenAdjInfo) -> bool {
+    info.thermal_limit_c.is_some_and(|v| v > 0) || info.tdp_watts.is_some_and(|v| v > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pawnio_probe_requires_a_limit_not_just_a_temperature() {
+        let sample = "| THM VALUE CORE      |    79.984 |                    |";
+        assert!(!has_limits(&ryzen_adj_parser::parse_info(sample)));
+        assert!(!has_limits(&ryzen_adj_parser::parse_info("")));
+        assert!(has_limits(&ryzen_adj_parser::parse_info(
+            "| THM LIMIT CORE      |    80.000 | tctl-temp          |"
+        )));
+        assert!(has_limits(&ryzen_adj_parser::parse_info(
+            "| STAPM LIMIT         |    28.000 | stapm-limit        |"
+        )));
     }
 }
 

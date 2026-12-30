@@ -5,7 +5,7 @@ use crate::cli::FrameworkTool;
 use crate::config::LiveConfig;
 
 #[cfg(target_os = "windows")]
-use crate::cli::RyzenAdj;
+use crate::cli::{ryzen_adj::RyzenAdjState, RyzenAdj};
 
 #[cfg(target_os = "linux")]
 use crate::cli::LinuxPower;
@@ -18,7 +18,7 @@ pub struct AppState {
     pub battery_samples: Arc<tokio::sync::RwLock<std::collections::VecDeque<crate::types::BatterySample>>>,
 
     #[cfg(target_os = "windows")]
-    pub ryzenadj: Arc<tokio::sync::RwLock<Option<RyzenAdj>>>,
+    pub ryzenadj: RyzenAdjState,
 
     #[cfg(target_os = "linux")]
     pub linux_power: Arc<tokio::sync::RwLock<Option<LinuxPower>>>,
@@ -35,7 +35,7 @@ impl AppState {
         #[cfg(target_os = "windows")]
         let ryzenadj = {
             // Do not auto-install RyzenAdj on init; only periodically resolve if user has installed
-            let ryz = Arc::new(tokio::sync::RwLock::new(RyzenAdj::new().await.ok()));
+            let ryz = Arc::new(tokio::sync::RwLock::new(RyzenAdj::new().await));
             Self::spawn_ryzenadj_resolver(ryz.clone());
             ryz
         };
@@ -61,21 +61,25 @@ impl AppState {
     }
 
     #[cfg(target_os = "windows")]
-    fn spawn_ryzenadj_resolver(ryz_lock: Arc<tokio::sync::RwLock<Option<RyzenAdj>>>) {
+    fn spawn_ryzenadj_resolver(ryz_lock: RyzenAdjState) {
         tokio::spawn(async move {
             use tokio::time::{sleep, Duration};
             loop {
-                let is_missing = { ryz_lock.read().await.is_none() };
-                if is_missing {
-                    if let Ok(new_ryz) = RyzenAdj::new().await {
-                        {
-                            let mut w = ryz_lock.write().await;
-                            *w = Some(new_ryz);
-                        }
-                        tracing::info!("state: ryzenadj is now available");
-                    }
-                }
                 sleep(Duration::from_secs(5)).await;
+                let current = ryz_lock.read().await.clone();
+                if current.as_ref().is_ok_and(|cli| !cli.needs_probe()) {
+                    continue;
+                }
+                let next = RyzenAdj::new().await;
+                // Don't overwrite an install/uninstall that completed during the probe.
+                let mut slot = ryz_lock.write().await;
+                if slot.as_ref().err() != current.as_ref().err() || slot.as_ref().is_ok_and(|cli| !cli.needs_probe()) {
+                    continue;
+                }
+                if next.is_ok() {
+                    tracing::info!("state: ryzenadj is now available");
+                }
+                *slot = next;
             }
         });
     }

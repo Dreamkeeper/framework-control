@@ -1,6 +1,9 @@
 pub mod framework_tool;
 pub mod framework_tool_parser;
 
+#[cfg(any(windows, test))]
+pub(crate) mod ryzen_adj_deps;
+
 #[cfg(target_os = "windows")]
 pub mod ryzen_adj;
 

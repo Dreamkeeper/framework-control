@@ -39,17 +39,20 @@ async fn require_framework_tool_async(
 }
 
 #[cfg(target_os = "windows")]
-async fn require_ryzenadj_async(state: &AppState) -> Result<crate::cli::ryzen_adj::RyzenAdj, ApiErrorResponse> {
-    let cli_opt = { state.ryzenadj.read().await.clone() };
-    match cli_opt {
-        Some(cli) => Ok(cli),
-        None => Err(ApiErrorResponse::ServiceUnavailable(Json(
-            crate::types::ErrorEnvelope {
-                code: "ryzenadj_unavailable".into(),
-                message: "ryzenadj not found".into(),
-            },
-        ))),
-    }
+async fn windows_power(state: &AppState) -> (crate::types::PowerControlInfo, crate::types::RyzenAdjStatus) {
+    let helper = state.ryzenadj.read().await.clone();
+    let ryz = match helper {
+        Ok(ryz) => ryz,
+        Err(status) => return (Default::default(), status),
+    };
+    let Ok(current_state) = ryz.get_state().await else {
+        return (Default::default(), crate::types::RyzenAdjStatus::ProbeFailed);
+    };
+    let power = crate::types::PowerControlInfo {
+        capabilities: ryz.get_capabilities(),
+        current_state,
+    };
+    (power, ryz.status)
 }
 
 #[cfg(target_os = "linux")]
@@ -94,18 +97,17 @@ impl Api {
 
     /// RyzenAdj: install on demand (Windows only)
     #[oai(path = "/ryzenadj/install", method = "post", operation_id = "installRyzenadj")]
-    async fn install_ryzenadj(&self) -> ApiResult<Empty> {
+    async fn install_ryzenadj(&self, _state: Data<&AppState>) -> ApiResult<Empty> {
         #[cfg(target_os = "windows")]
         {
             match crate::cli::ryzen_adj::attempt_install_via_direct_download().await {
                 Ok(_) => {
-                    // Validate resolve, but do not spawn another task (boot task will pick it up)
-                    match crate::cli::ryzen_adj::RyzenAdj::new().await {
-                        Ok(_cli) => Ok(Json(Empty {})),
-                        Err(e) => {
-                            error!("ryzenadj resolve after install failed: {}", e);
-                            Err(bad_gateway("ryzenadj_unavailable", e))
-                        }
+                    let result = crate::cli::RyzenAdj::new().await;
+                    let status = result.as_ref().err().copied();
+                    *_state.ryzenadj.write().await = result;
+                    match status {
+                        None => Ok(Json(Empty {})),
+                        Some(e) => Err(bad_gateway("ryzenadj_unavailable", format!("RyzenAdj: {e:?}"))),
                     }
                 }
                 Err(e) => Err(bad_gateway("install_failed", e)),
@@ -128,7 +130,7 @@ impl Api {
                 Ok(_) => {
                     {
                         let mut w = _state.ryzenadj.write().await;
-                        *w = None;
+                        *w = Err(crate::types::RyzenAdjStatus::Missing);
                     }
                     Ok(Json(Empty {}))
                 }
@@ -161,24 +163,10 @@ impl Api {
             limits,
         });
 
+        #[cfg(target_os = "windows")]
+        let (power_control, ryzenadj_status) = windows_power(&state).await;
+        #[cfg(not(target_os = "windows"))]
         let power_control = {
-            #[cfg(target_os = "windows")]
-            {
-                if let Ok(ryz) = require_ryzenadj_async(&state).await {
-                    let capabilities = ryz.get_capabilities();
-                    let current_state = ryz.get_state().await.unwrap_or_default();
-                    crate::types::PowerControlInfo {
-                        capabilities,
-                        current_state,
-                    }
-                } else {
-                    crate::types::PowerControlInfo {
-                        capabilities: Default::default(),
-                        current_state: Default::default(),
-                    }
-                }
-            }
-
             #[cfg(target_os = "linux")]
             {
                 if let Ok(lp) = require_linux_power_async(&state).await {
@@ -208,6 +196,10 @@ impl Api {
         Ok(Json(crate::types::PowerResponse {
             battery: battery_api,
             power_control,
+            #[cfg(target_os = "windows")]
+            ryzenadj_status: Some(ryzenadj_status),
+            #[cfg(not(target_os = "windows"))]
+            ryzenadj_status: None,
         }))
     }
 

@@ -183,7 +183,7 @@ impl SettingIo<(Option<u32>, Option<u32>)> for LinuxFreqLimitsIo {
 
 #[cfg(target_os = "windows")]
 pub async fn run(
-    power_backend_lock: Arc<tokio::sync::RwLock<Option<RyzenAdj>>>,
+    power_backend_lock: crate::cli::ryzen_adj::RyzenAdjState,
     cfg: LiveConfig,
     framework_tool_lock: Arc<tokio::sync::RwLock<Option<FrameworkTool>>>,
 ) {
@@ -201,7 +201,12 @@ pub async fn run(
             continue;
         }
 
-        let Some(ryz) = power_backend_lock.read().await.clone() else {
+        let helper = power_backend_lock.read().await.clone();
+        let Ok(ryz) = helper else {
+            sleep(Duration::from_secs(LOOP_INTERVAL_SECS)).await;
+            continue;
+        };
+        if ryz.needs_probe() {
             sleep(Duration::from_secs(LOOP_INTERVAL_SECS)).await;
             continue;
         };

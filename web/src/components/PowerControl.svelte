@@ -3,6 +3,7 @@
     import {
         DefaultService,
         type PowerConfig,
+        type RyzenAdjStatus,
         type PowerProfile,
         type BatteryInfo,
         type PowerCapabilities,
@@ -44,6 +45,8 @@
         } catch (_) {}
     }
 
+    let ryzenAdjStatus: RyzenAdjStatus | undefined;
+    let powerRequestFailed = false;
     let installingRyzenAdj = false;
     let uninstallingRyzenAdj = false;
     let errorMessage: string | null = null;
@@ -132,6 +135,9 @@
     $: statusMetrics = ((): StatusMetric[] => {
         const metrics: StatusMetric[] = [];
         if (showControls && currentState) {
+            if (ryzenAdjStatus === "pawnio_ready") {
+                metrics.push({ id: "pawnio", label: "PawnIO" });
+            }
             if (currentState.tdp_limit_watts != null) {
                 const tdp = Number(currentState.tdp_limit_watts);
                 metrics.push({
@@ -266,6 +272,8 @@
             const resp = await DefaultService.getPower();
 
             // Parse power_control structure (capability-driven UI; no method string)
+            powerRequestFailed = false;
+            ryzenAdjStatus = resp.ryzenadj_status;
             capabilities = resp.power_control?.capabilities ?? null;
             currentState = resp.power_control?.current_state ?? null;
 
@@ -275,6 +283,7 @@
             updateChargerWattage(bat);
 
         } catch (_) {
+            powerRequestFailed = true;
             capabilities = null;
             currentState = null;
         } finally {
@@ -312,7 +321,10 @@
                 await new Promise((resolve) => setTimeout(resolve, 1000));
             }
         } catch (e) {
-            errorMessage = "Failed to install, check your antivirus settings!";
+            await pollPower();
+            if (!ryzenAdjStatus || ryzenAdjStatus === "missing") {
+                errorMessage = "RyzenAdj installation failed. Check the service logs.";
+            }
         } finally {
             installingRyzenAdj = false;
         }
@@ -570,6 +582,36 @@
                 <span>Detecting current power helper status</span>
             </div>
         </div>
+    {:else if isWindows && powerRequestFailed}
+        <div class={POWER_INFO_CONTAINER_CLASS} role="status">
+            Unable to read power status. Retrying…
+        </div>
+    {:else if isWindows && !hasAnyPowerCapability && ryzenAdjStatus && ryzenAdjStatus !== "missing"}
+        <div class={POWER_INFO_CONTAINER_CLASS} role="status">
+            <h3 class="text-lg font-bold text-center">RyzenAdj needs attention</h3>
+            <p class="text-sm">
+                {#if ryzenAdjStatus === "pawnio_missing"}
+                    Install or repair the official signed
+                    <a
+                        class="link"
+                        href="https://pawnio.eu/"
+                        target="_blank"
+                        rel="noopener noreferrer">PawnIO driver</a
+                    > and its library, then make sure the driver is enabled.
+                {:else if ryzenAdjStatus === "module_missing"}
+                    Restore the signed RyzenSMU.bin from your RyzenAdj package
+                    next to ryzenadj.exe.
+                {:else if ryzenAdjStatus === "legacy_driver_missing"}
+                    This RyzenAdj build requires WinRing0. Use a PawnIO-compatible
+                    RyzenAdj build with RyzenSMU.bin and the signed PawnIO driver.
+                    Keep antivirus protection enabled.
+                {:else}
+                    RyzenAdj could not read CPU limits. Check CPU support,
+                    driver access and the service logs.
+                {/if}
+            </p>
+            <p class="text-xs opacity-70">Framework Control will retry automatically.</p>
+        </div>
     {:else if isWindows && !hasAnyPowerCapability}
         <div class={POWER_INFO_CONTAINER_CLASS}>
             <h3 class="text-lg font-bold mb-2 text-center">
@@ -584,7 +626,11 @@
                         class="btn-link px-0">RyzenAdj</a
                     > to be installed.
                 </li>
-                <li>May trigger antivirus warnings on your system.</li>
+                <li>
+                    Installs the latest RyzenAdj release. PawnIO builds require
+                    the signed PawnIO driver. Older builds may need WinRing0,
+                    which Windows can block.
+                </li>
                 <li>
                     Adjusting power settings can cause instability and crashes
                     and may even (though rarely) damage your hardware. We take

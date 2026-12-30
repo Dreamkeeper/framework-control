@@ -489,6 +489,20 @@ pub struct BatteryInfo {
     pub limits: crate::cli::framework_tool_parser::BatteryChargeLimitInfo,
 }
 
+/// Readiness of the Windows power helper. A successful CLI probe is required for either ready state.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+#[serde(rename_all = "snake_case")]
+#[oai(rename_all = "snake_case")]
+pub enum RyzenAdjStatus {
+    Missing,
+    Ready,
+    PawnioReady,
+    PawnioMissing,
+    ModuleMissing,
+    LegacyDriverMissing,
+    ProbeFailed,
+}
+
 // Combined power response used by /power
 #[derive(Debug, Clone, Serialize, Deserialize, Object)]
 pub struct PowerResponse {
@@ -498,9 +512,14 @@ pub struct PowerResponse {
 
     /// Power control information
     pub power_control: PowerControlInfo,
+
+    /// Absent on platforms with native power management.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[oai(skip_serializing_if_is_none)]
+    pub ryzenadj_status: Option<RyzenAdjStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Object)]
+#[derive(Debug, Clone, Serialize, Deserialize, Object, Default)]
 pub struct PowerControlInfo {
     /// What capabilities are available
     pub capabilities: PowerCapabilities,
